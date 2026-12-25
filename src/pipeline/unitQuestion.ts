@@ -5,7 +5,7 @@
 import { listRecords, updateRecord, escapeFormulaString, type AirtableRecord } from "../lib/airtable";
 import { TABLES, MASTER_TRIPS_FIELDS as T, PROPERTIES_FIELDS as P, ASSIGNMENT_LOG_FIELDS as L } from "../lib/schema";
 import { findBookingEvents, insertAllDayEvent, deleteEvent } from "../lib/calendar";
-import { unitIsFree, activeUnit, evaluateAssignment } from "../lib/unitAssignmentData";
+import { unitIsFree, activeUnit } from "../lib/unitAssignmentData";
 import { bangkokDate } from "../lib/unitAssignment";
 import { parseAnswer, chaseStep } from "../lib/unitAnswer";
 import { sendUnitCheck, type Region } from "../lib/telegram";
@@ -42,22 +42,6 @@ function toQuestion(r: AirtableRecord): Question {
 async function post(region: Region, q: Pick<Question, "code" | "free">, lines: string[], withButtons = true) {
   const buttons = withButtons ? q.free.map((unit) => ({ text: unit, data: `unit:${q.code}:${unit}` })) : [];
   await sendUnitCheck(region, [...lines, "", `Unit check ref: ${q.code}`].join("\n"), buttons);
-}
-
-/**
- * The saved list goes stale, so it is checked again before any new buttons go
- * out: a villa booked since drops off, and one freed since comes back.
- */
-async function freeNow(q: Question, held: string, stay: { checkIn: string; checkOut: string }, taken?: string) {
-  const report = await evaluateAssignment({
-    bookedCode: held,
-    checkIn: stay.checkIn,
-    checkOut: stay.checkOut,
-    confirmationCode: q.code,
-  });
-  const free = report.free.filter((unit) => unit !== taken);
-  await updateRecord(TABLES.assignmentLog, q.logId, { [L.freeUnits]: free.join(", ") });
-  return free;
 }
 
 export async function askTeam(
@@ -111,9 +95,7 @@ export async function answerUnit(input: {
 
   const picked = input.unit ?? parseAnswer(input.text ?? "", q.free);
   if (!picked || !q.free.includes(picked)) {
-    const free = await freeNow(q, current.code, trip.stay);
-    const why = input.unit ? `⚠️ ${input.unit} isn't free for these dates.` : "🤔 I couldn't tell which villa you mean.";
-    await post(region, { code, free }, [`${why} Please tap one:`]);
+    await post(region, q, ["🤔 I couldn't tell which villa you mean. Please tap one:"]);
     return { toast: "Please tap a villa." };
   }
 
@@ -134,7 +116,8 @@ export async function answerUnit(input: {
   const next = await activeUnit(picked);
   const nextCalendar = next?.fields[P.googleCalendarId] as string | undefined;
   if (!next || !nextCalendar || !(await unitIsFree(next.id, nextCalendar, stay.checkIn, stay.checkOut, code))) {
-    const free = await freeNow(q, current.code, stay, picked);
+    const free = q.free.filter((unit) => unit !== picked);
+    await updateRecord(TABLES.assignmentLog, q.logId, { [L.freeUnits]: free.join(", ") });
     await post(region, { code, free }, [`⚠️ ${picked} has just been taken. Which of these is clean?`]);
     return { toast: `${picked} has just been taken.` };
   }
@@ -191,16 +174,11 @@ export async function chaseQuestions(now = new Date()): Promise<string[]> {
     }
     const step = chaseStep(new Date(q.askedAt), now, q.checkIn, q.status === "Reminded");
     if (step === "wait") continue;
-    const free = await freeNow(q, held.code, open[0].stay);
-    const current = { code: q.code, free };
     if (step === "remind") {
-      await post(held.region, current, [
-        `⏰ Reminder: which villa is clean for ${span(q)}? Holding <b>${held.code}</b>.`,
-        `🏠 Free now: ${free.join(", ") || "none, please check the calendars"}`,
-      ]);
+      await post(held.region, q, [`⏰ Reminder: which villa is clean for ${span(q)}? Holding <b>${held.code}</b>.`]);
       await updateRecord(TABLES.assignmentLog, q.logId, { [L.questionStatus]: "Reminded" });
     } else {
-      await post(held.region, current, [
+      await post(held.region, q, [
         `⚠️ <b>Cleaning not confirmed</b> for ${held.code}, ${span(q)}.`,
         `The booking stays on ${held.code}. Hari, please check. You can still tap a villa.`,
       ]);
