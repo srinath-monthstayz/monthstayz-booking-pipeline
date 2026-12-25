@@ -19,10 +19,10 @@ const OVER = ["Trip cancelled", "Dead"];
 
 const selectName = (v: unknown): string =>
   v && typeof v === "object" && "name" in v ? String((v as { name: unknown }).name) : typeof v === "string" ? v : "";
-const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+export const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const day = (iso: string) =>
   new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-const span = (s: Stay) => `${day(s.checkIn)} → ${day(s.checkOut)}`;
+export const span = (s: Stay) => `${day(s.checkIn)} → ${day(s.checkOut)}`;
 
 type Trip = {
   record: AirtableRecord;
@@ -33,7 +33,7 @@ type Trip = {
   propertyIds: string[];
 };
 
-async function findTrips(code: string): Promise<Trip[]> {
+export async function findTrips(code: string): Promise<Trip[]> {
   const records = await listRecords(TABLES.masterTrips, {
     filterByFormula: `FIND("${escapeFormulaString(code)}", {${T.comments}}) > 0`,
     fields: [T.comments, T.property, T.arrivalDate, T.checkoutDate, T.inquiryStatus],
@@ -57,7 +57,7 @@ async function findTrips(code: string): Promise<Trip[]> {
 
 type Unit = { id: string; code: string; calendarId?: string; region: Region | null };
 
-async function unitsOf(trip: Trip): Promise<Unit[]> {
+export async function unitsOf(trip: Trip): Promise<Unit[]> {
   const units: Unit[] = [];
   for (const id of trip.propertyIds) {
     const record = await getRecord(TABLES.properties, id);

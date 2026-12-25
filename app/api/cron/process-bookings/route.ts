@@ -9,6 +9,7 @@ import {
 } from "@/lib/gmail";
 import { parseChangeEmail, parseChangeRequest, type ChangeRequest } from "@/lib/parseChange";
 import { processChange } from "@/pipeline/processChange";
+import { chaseQuestions } from "@/pipeline/unitQuestion";
 import { parseBookingEmail } from "@/lib/parseBooking";
 import { processBooking, notifyUnparsedBookingEmail } from "@/pipeline/processBooking";
 import { RunLogger } from "@/lib/logger";
@@ -78,6 +79,15 @@ export async function GET(req: NextRequest) {
 
   // Skipped after a long booking run, so a change is never cut off halfway.
   if (process.env.BOOKING_CHANGES === "on" && Date.now() - requestStarted < 30_000) await processChanges(logger);
+
+  if (process.env.UNIT_ASSIGNMENT === "live") {
+    try {
+      const chased = await chaseQuestions();
+      if (chased.length) console.log(JSON.stringify({ unitQuestions: chased }));
+    } catch (err) {
+      console.error(`unit question follow-up failed: ${(err as Error).message}`);
+    }
+  }
 
   const summary = logger.summary();
   console.log(JSON.stringify({ runSummary: summary }));

@@ -29,6 +29,10 @@ export const ASSIGNMENT_LOG_FIELDS = {
   disagreements: "fldAHpttyvDtEYooC",
   guestLeavesToday: "fldk6usfN2cvQ0VJL",
   checkedAt: "fldAIxZcAwfZ3HsLV",
+  questionStatus: "fldkIjNbkcXSmic7H",
+  askedAt: "fldWc3dSObUYz3qdD",
+  answeredBy: "fldoqRcQRqn7INfAc",
+  answeredAt: "fldskunATAYdJFdZd",
 } as const;
 
 export const UNIT_GROUPS_FIELDS = {

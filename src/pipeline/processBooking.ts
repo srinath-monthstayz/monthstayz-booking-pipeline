@@ -34,7 +34,8 @@ import {
   listEventsBetween,
 } from "../lib/calendar";
 import { fetchGuestPhoneFromAirbnb } from "../lib/airbnbScraper";
-import { sendBookingNotification, type Region } from "../lib/telegram";
+import { sendBookingNotification, sendUnitCheck, unitCheckEnabled, type Region } from "../lib/telegram";
+import { askTeam } from "./unitQuestion";
 
 export type ProcessResult =
   | { outcome: "processed"; reason: string; detail?: Record<string, unknown> }
@@ -113,11 +114,12 @@ async function withTimeLimit<V>(work: () => Promise<V>): Promise<V> {
   }
 }
 
-async function saveAssignmentLog(booking: ParsedBooking, report: AssignmentReport): Promise<void> {
+async function saveAssignmentLog(booking: ParsedBooking, report: AssignmentReport): Promise<string | null> {
   try {
-    await createRecord(TABLES.assignmentLog, assignmentLogFields(booking.confirmationCode, report));
+    return (await createRecord(TABLES.assignmentLog, assignmentLogFields(booking.confirmationCode, report))).id;
   } catch (err) {
     console.error(`unit assignment log not saved for ${booking.confirmationCode}: ${(err as Error).message}`);
+    return null;
   }
 }
 
@@ -137,7 +139,48 @@ type LivePlan = {
   block: boolean;
   tripNote: string;
   messages: string[];
+  /** Set when the team has to be asked, or told, which unit must be clean. */
+  check?: { logId: string | null; report: AssignmentReport };
 };
+
+/**
+ * Posts to the check-in topic and returns the line for the booking message.
+ * Without a topic the booking message itself asks the team to confirm.
+ */
+async function checkWithTeam(
+  region: Region,
+  booking: ParsedBooking,
+  chosen: string,
+  check: NonNullable<LivePlan["check"]>
+): Promise<string | null> {
+  const { report, logId } = check;
+  const request = assignmentRequest(booking, report.booked);
+  const several = report.action === "ask-team";
+  const fallback = several
+    ? `🧹 <b>Cleaning not confirmed.</b> Free: ${report.free.join(", ")}. Holding ${chosen}: please confirm it is clean.`
+    : null;
+  if (!unitCheckEnabled(region)) return fallback;
+  try {
+    if (!several) {
+      await sendUnitCheck(region, `🧹 Only <b>${chosen}</b> is free for ${request.checkIn}. It must be ready by 3 PM.`);
+      return null;
+    }
+    if (!logId) return fallback;
+    await askTeam(region, {
+      logId,
+      code: booking.confirmationCode,
+      checkIn: request.checkIn,
+      checkOut: request.checkOut,
+      held: chosen,
+      free: report.free,
+      leaving: report.guestLeavesToday,
+    });
+    return `🧹 Holding ${chosen}. Asked in the check-in topic which villa is clean.`;
+  } catch (err) {
+    console.error(`unit check not sent for ${booking.confirmationCode}: ${(err as Error).message}`);
+    return fallback;
+  }
+}
 
 /**
  * Live mode: picks the unit before anything is written. Runs only when
@@ -159,7 +202,7 @@ async function planLiveAssignment(booking: ParsedBooking, booked: AirtableRecord
 
       const report = await evaluateAssignment(assignmentRequest(booking, bookedCode), group);
       console.log(JSON.stringify({ unitAssignment: { confirmationCode: booking.confirmationCode, ...summariseAssignment(report) } }));
-      await saveAssignmentLog(booking, report);
+      const logId = await saveAssignmentLog(booking, report);
 
       if (report.action === "no-unit" || !report.chosen) {
         const unread = report.unavailable.filter((u) => u.why === "calendar could not be read").map((u) => u.code);
@@ -183,12 +226,10 @@ async function planLiveAssignment(booking: ParsedBooking, booked: AirtableRecord
       if (!property) return keep(`⚠️ ${chosen} could not be loaded, so ${bookedCode} was kept. Please check it is free.`);
 
       const messages: string[] = [];
-      if (report.action === "ask-team") {
-        messages.push(`🧹 <b>Cleaning not confirmed.</b> Free: ${report.free.join(", ")}. Holding ${chosen}: please confirm it is clean.`);
-      }
+      const check = report.action === "ask-team" || report.action === "only-one-free" ? { logId, report } : undefined;
       if (report.action === "only-one-free") messages.push(`🧹 ${chosen} is the only free unit. It must be ready by 3 PM.`);
       if (report.guestLeavesToday.includes(chosen)) messages.push(`🚪 A guest leaves ${chosen} on the arrival day.`);
-      if (chosen === bookedCode) return { property, block: true, tripNote: "", messages };
+      if (chosen === bookedCode) return { property, block: true, tripNote: "", messages, check };
 
       const first = booking.guestName.split(" ")[0];
       messages.push(
@@ -197,7 +238,7 @@ async function planLiveAssignment(booking: ParsedBooking, booked: AirtableRecord
         `✉️ For the guest, send it yourself: "Hi ${first}, your stay from ${formatDateLong(booking.checkIn)} to ` +
           `${formatDateLong(booking.checkoutExclusive)} will be in unit ${chosen}, the same type as the one you booked."`
       );
-      return { property, block: true, tripNote: ` — assigned ${chosen} (booked ${bookedCode})`, messages };
+      return { property, block: true, tripNote: ` — assigned ${chosen} (booked ${bookedCode})`, messages, check };
     });
   } catch (err) {
     console.error(`unit assignment failed for ${booking.confirmationCode}: ${(err as Error).message}`);
@@ -646,6 +687,11 @@ export async function processBooking(booking: ParsedBooking): Promise<ProcessRes
   }
 
   const region = extractCityRegion(property.fields[PROPERTIES_FIELDS.city]);
+  if (plan?.check && region && calendarOutcome.blocked) {
+    const chosen = String(property.fields[PROPERTIES_FIELDS.code]);
+    const line = await checkWithTeam(region, booking, chosen, plan.check);
+    if (line) plan.messages.unshift(line);
+  }
   let notificationNote = "not sent — property has no City set";
   if (region) {
     try {

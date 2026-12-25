@@ -40,3 +40,60 @@ export async function sendBookingNotification(region: Region, text: string): Pro
     throw new Error(`Telegram sendMessage failed: ${res.status} ${body}`);
   }
 }
+
+/** The topic where the team is asked which unit is clean, if one is set up for the region. */
+function unitCheckThread(region: Region): string | undefined {
+  return region === "Pattaya"
+    ? process.env.TELEGRAM_PATTAYA_UNIT_CHECK_THREAD_ID
+    : process.env.TELEGRAM_PHUKET_UNIT_CHECK_THREAD_ID;
+}
+
+/** The check-in topic can be in a different group from the booking messages. */
+function unitCheckChat(region: Region): string {
+  const own =
+    region === "Pattaya"
+      ? process.env.TELEGRAM_PATTAYA_UNIT_CHECK_CHAT_ID
+      : process.env.TELEGRAM_PHUKET_UNIT_CHECK_CHAT_ID;
+  return own || targetForRegion(region).chatId;
+}
+
+export function unitCheckEnabled(region: Region): boolean {
+  return Boolean(unitCheckThread(region) && process.env.UNIT_ANSWER_SECRET);
+}
+
+export async function sendUnitCheck(
+  region: Region,
+  text: string,
+  buttons: { text: string; data: string }[] = []
+): Promise<void> {
+  const rows = [];
+  for (let i = 0; i < buttons.length; i += 3) {
+    rows.push(buttons.slice(i, i + 3).map((b) => ({ text: b.text, callback_data: b.data })));
+  }
+  const res = await fetch(`https://api.telegram.org/bot${requireEnv("TELEGRAM_BOT_TOKEN")}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: Number(unitCheckChat(region)),
+      message_thread_id: Number(unitCheckThread(region)),
+      text,
+      parse_mode: "HTML",
+      ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}),
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`Telegram sendMessage failed: ${res.status} ${body}`);
+  }
+}
+
+/** True for the chats unit checks are posted to; answers from anywhere else are ignored. */
+export function isTeamChat(chatId: string): boolean {
+  return (["Pattaya", "Phuket"] as Region[]).some((region) => {
+    try {
+      return unitCheckChat(region) === chatId;
+    } catch {
+      return false; // that region has no chat set up
+    }
+  });
+}
