@@ -252,3 +252,32 @@ curl -H "Authorization: Bearer $CRON_SECRET" https://<your-deployment>/api/cron/
 
 The JSON response includes a per-email breakdown (`processed` / `skipped` /
 `errored` with reasons) — check that before checking Vercel's log stream.
+
+## Automatic unit assignment (test mode only)
+
+Based on the 24 December 2026 build brief. When an Airbnb booking is for a
+unit that has others of the same type, this works out which one it would
+pick. It **changes nothing**: the trip and calendar block are still made on
+the booked unit, as before.
+
+- **Off switch:** env var `UNIT_ASSIGNMENT`. Empty = off. `test` = on.
+- **Groups:** Airtable table "Unit Groups" (Units as comma-separated codes,
+  Mode = Off or Test per group).
+- **Try any unit and dates** (read-only):
+  `GET /api/unit-assignment/preview?unit=SNT-A1&checkIn=2027-03-10&checkOut=2027-03-15`
+  with `Authorization: Bearer $CRON_SECRET`. Add `&now=2027-03-10T10:00:00%2B07:00`
+  to try the last-minute route.
+- **Results** of real bookings appear in the run summary and Vercel logs as
+  `unitAssignmentTest` (unit codes only, no calendar titles), and each one is
+  saved to the Airtable table "Assignment Log". Fill in "Team used" there to
+  compare. The preview address writes nothing.
+- Logic: `src/lib/unitAssignment.ts`, tests: `npm test`.
+
+Not built yet: blocking the chosen unit, the Telegram "which unit is clean?"
+question, date changes, cancellations.
+
+Separately, and always on:
+
+- Only **Active** units can take a booking.
+- If a trip was saved but its calendar block failed, the retry adds the block
+  (or alerts the team if it can't).

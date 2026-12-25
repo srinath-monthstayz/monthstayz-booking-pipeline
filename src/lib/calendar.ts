@@ -54,6 +54,31 @@ export async function createAllDayBookingEvent(params: {
   return data;
 }
 
+/** Every event touching the period, recurring ones expanded. */
+export async function listEventsBetween(
+  calendarId: string,
+  from: string,
+  to: string
+): Promise<calendar_v3.Schema$Event[]> {
+  const calendar = getClient();
+  const events: calendar_v3.Schema$Event[] = [];
+  let pageToken: string | undefined;
+  do {
+    const { data } = await calendar.events.list({
+      calendarId,
+      timeMin: `${from}T00:00:00+07:00`,
+      timeMax: `${to}T00:00:00+07:00`,
+      singleEvents: true,
+      showDeleted: false,
+      maxResults: 2500,
+      pageToken,
+    });
+    events.push(...(data.items ?? []));
+    pageToken = data.nextPageToken ?? undefined;
+  } while (pageToken);
+  return events;
+}
+
 export async function getEventById(
   calendarId: string,
   eventId: string

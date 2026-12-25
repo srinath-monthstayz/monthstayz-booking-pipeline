@@ -8,7 +8,8 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "get-gmail-token": "node scripts/get-gmail-token.mjs"
+    "get-gmail-token": "node scripts/get-gmail-token.mjs",
+    "test": "node --test tests/*.test.ts"
   },
   "dependencies": {
     "next": "14.2.35",

@@ -11,6 +11,30 @@ export const TABLES = {
   masterTrips: "tblodAjjJy8FBQAY7",
   properties: "tblYsjDyc84qS0cSw",
   crm: "tbljAtpRqo0s1siQe",
+  unitGroups: "tblXkKKwJEMP0xQEB",
+  assignmentLog: "tblfatJW8RuQUbjPE",
+} as const;
+
+export const ASSIGNMENT_LOG_FIELDS = {
+  confirmationCode: "fldFQwc5SZhcjUAL4",
+  group: "fldo9X5Vq1mUdOstq",
+  bookedUnit: "flddVQn7K6Q5bk89A",
+  checkIn: "fldmjlfvqASK0koYP",
+  checkOut: "fld22VJRFK2shkEIv",
+  route: "fldeDA1UDVxECkheo",
+  action: "fldkGNUYFoZNi41s6",
+  wouldChoose: "fldiigHJAyMY2l0Lf",
+  freeUnits: "flddWl8JKIej6Tn28",
+  why: "fld5Ci6IMY8GQozGW",
+  disagreements: "fldAHpttyvDtEYooC",
+  guestLeavesToday: "fldk6usfN2cvQ0VJL",
+  checkedAt: "fldAIxZcAwfZ3HsLV",
+} as const;
+
+export const UNIT_GROUPS_FIELDS = {
+  group: "fldvgv7tgFmYA7BEU",
+  units: "fldzHi8JqCIxj9D7a", // unit codes, comma separated
+  mode: "fldrY8AGDEWY43w0h", // "Off" | "Test"
 } as const;
 
 export const MASTER_TRIPS_FIELDS = {
@@ -56,9 +80,12 @@ export const PROPERTIES_FIELDS = {
   internalListingName: "fldbGV6PdAkF2Jhpk", // e.g. "SND 1906 | 1BR | 55SQ | 19F | SV | PT" — used for the short property code in notifications
   googleCalendarId: "flds2Pkaxh2nx4Kjc",
   city: "fldS3QKXfaYiBToIx", // singleSelect: "Pattaya" | "Phuket" — routes the Telegram notification
+  code: "fldwY6M40Aihct6Br", // unit code, e.g. "SNT-A1"
+  status: "fldKCrLpxjMB3dNv8", // singleSelect: "Active" | "Closed"
 } as const;
 
 export const PROPERTIES_CHOICES = {
+  status: { active: { id: "sel3jyUYJm0YZRpvi", name: "Active" } },
   city: {
     pattaya: { id: "selNhtGWCaUPSETna", name: "Pattaya" },
     phuket: { id: "selrjlqd6X7FkT8Ye", name: "Phuket" },

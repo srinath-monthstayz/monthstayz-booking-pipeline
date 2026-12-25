@@ -1,5 +1,6 @@
 import {
   listRecords,
+  getRecord,
   createRecord,
   verifyRecordPersisted,
   escapeFormulaString,
@@ -12,10 +13,22 @@ import {
   PROPERTIES_FIELDS,
   CRM_FIELDS,
   CRM_CHOICES,
+  PROPERTIES_CHOICES,
 } from "../lib/schema";
+import {
+  evaluateAssignment,
+  findUnitGroup,
+  summariseAssignment,
+  assignmentLogFields,
+} from "../lib/unitAssignmentData";
 import { normalizePhone } from "../lib/phone";
 import type { ParsedBooking } from "../lib/parseBooking";
-import { findExistingBookingEvent, createAllDayBookingEvent, getEventById } from "../lib/calendar";
+import {
+  findExistingBookingEvent,
+  createAllDayBookingEvent,
+  getEventById,
+  listEventsBetween,
+} from "../lib/calendar";
 import { fetchGuestPhoneFromAirbnb } from "../lib/airbnbScraper";
 import { sendBookingNotification, type Region } from "../lib/telegram";
 
@@ -30,7 +43,13 @@ function fmt(fieldId: string): string {
 async function findExistingTripByConfirmationCode(code: string): Promise<AirtableRecord | null> {
   const matches = await listRecords(TABLES.masterTrips, {
     filterByFormula: `FIND("${escapeFormulaString(code)}", ${fmt(MASTER_TRIPS_FIELDS.comments)}) > 0`,
-    fields: [MASTER_TRIPS_FIELDS.comments],
+    fields: [
+      MASTER_TRIPS_FIELDS.comments,
+      MASTER_TRIPS_FIELDS.property,
+      MASTER_TRIPS_FIELDS.arrivalDate,
+      MASTER_TRIPS_FIELDS.checkoutDate,
+      MASTER_TRIPS_FIELDS.inquiryStatus,
+    ],
     maxRecords: 1,
   });
   return matches[0] ?? null;
@@ -47,16 +66,147 @@ async function resolveProperty(
       PROPERTIES_FIELDS.internalListingName,
       PROPERTIES_FIELDS.googleCalendarId,
       PROPERTIES_FIELDS.city,
+      PROPERTIES_FIELDS.code,
+      PROPERTIES_FIELDS.status,
     ],
   });
 
   if (matches.length === 0) {
     return { ok: false, reason: `No property found with Airbnb ID ${airbnbRoomId}` };
   }
-  if (matches.length > 1) {
-    return { ok: false, reason: `Ambiguous: ${matches.length} properties share Airbnb ID ${airbnbRoomId}` };
+  // Closed units still carry old Airbnb IDs, so only active ones can take a booking.
+  const active = matches.filter((m) => {
+    const status = m.fields[PROPERTIES_FIELDS.status] as { name?: string } | string | undefined;
+    return (typeof status === "string" ? status : status?.name) === PROPERTIES_CHOICES.status.active.name;
+  });
+  if (active.length === 0) {
+    return { ok: false, reason: `Airbnb ID ${airbnbRoomId} belongs only to a closed unit` };
   }
-  return { ok: true, property: matches[0] };
+  if (active.length > 1) {
+    return { ok: false, reason: `Ambiguous: ${active.length} active properties share Airbnb ID ${airbnbRoomId}` };
+  }
+  return { ok: true, property: active[0] };
+}
+
+/**
+ * Test mode for automatic unit assignment: works out which unit it would pick
+ * and records it in "Assignment Log". It changes no booking, trip or calendar
+ * and can never fail a booking. Runs only when
+ * UNIT_ASSIGNMENT=test is set and the unit's group is set to "Test". Runs after
+ * the booking is saved, ignoring the booking's own trip and calendar event.
+ */
+const UNIT_ASSIGNMENT_TIME_LIMIT_MS = 8_000;
+
+async function previewUnitAssignment(booking: ParsedBooking, property: AirtableRecord) {
+  if (process.env.UNIT_ASSIGNMENT !== "test") return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeLimit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("took too long")), UNIT_ASSIGNMENT_TIME_LIMIT_MS);
+  });
+  const work = async () => {
+    const bookedCode = property.fields[PROPERTIES_FIELDS.code] as string | undefined;
+    if (!bookedCode) return null;
+    const group = await findUnitGroup(bookedCode);
+    if (group?.mode !== "Test") return null;
+
+    const report = await evaluateAssignment(
+      {
+        bookedCode,
+        checkIn: toAirtableDateString(booking.checkIn),
+        checkOut: toAirtableDateString(booking.checkoutExclusive),
+        confirmationCode: booking.confirmationCode,
+      },
+      group
+    );
+    const summary = summariseAssignment(report);
+    console.log(JSON.stringify({ unitAssignmentTest: { confirmationCode: booking.confirmationCode, ...summary } }));
+    try {
+      await createRecord(TABLES.assignmentLog, assignmentLogFields(booking.confirmationCode, report));
+    } catch (err) {
+      console.error(`unit assignment log not saved for ${booking.confirmationCode}: ${(err as Error).message}`);
+    }
+    return summary;
+  };
+  try {
+    return await Promise.race([work(), timeLimit]);
+  } catch (err) {
+    console.error(`unit assignment test failed for ${booking.confirmationCode}: ${(err as Error).message}`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A run can save the trip and then fail to write the calendar. The retry finds
+ * the trip, so add the missing block here. It goes on the trip's own unit, since
+ * guests get moved. Returns null when there is nothing to repair.
+ */
+async function repairMissingCalendarBlock(
+  booking: ParsedBooking,
+  trip: AirtableRecord
+): Promise<ProcessResult | null> {
+  const status = trip.fields[MASTER_TRIPS_FIELDS.inquiryStatus] as { name?: string } | string | undefined;
+  const statusName = typeof status === "string" ? status : status?.name;
+  if (statusName !== "Paid and confirmed" && statusName !== "Checked-In") return null;
+
+  const checkIn = toAirtableDateString(booking.checkIn);
+  const checkOut = toAirtableDateString(booking.checkoutExclusive);
+  if (trip.fields[MASTER_TRIPS_FIELDS.arrivalDate] !== checkIn) return null;
+  if (trip.fields[MASTER_TRIPS_FIELDS.checkoutDate] !== checkOut) return null;
+
+  const links = (trip.fields[MASTER_TRIPS_FIELDS.property] as (string | { id: string })[] | undefined) ?? [];
+  if (links.length !== 1) return null;
+  const property = await getRecord(TABLES.properties, typeof links[0] === "string" ? links[0] : links[0].id);
+  const calendarId = property?.fields[PROPERTIES_FIELDS.googleCalendarId] as string | undefined;
+  if (!property || !calendarId) return null;
+  if (await findExistingBookingEvent(calendarId, booking.confirmationCode)) return null;
+
+  const region = extractCityRegion(property.fields[PROPERTIES_FIELDS.city]);
+  const giveUp = async (reason: string): Promise<ProcessResult> => {
+    await notifySkippedBooking(booking, reason, region);
+    return { outcome: "skipped", reason, retryable: true, detail: { tripRecordId: trip.id } };
+  };
+
+  const others = await listEventsBetween(calendarId, checkIn, checkOut);
+  if (others.some((e) => e.status !== "cancelled")) {
+    return giveUp("The trip is saved but has no calendar block of its own, and those nights already have an entry. Please check the calendar.");
+  }
+
+  let eventId: string;
+  try {
+    const guestNoun = booking.numberOfGuests === 1 ? "guest" : "guests";
+    const created = await createAllDayBookingEvent({
+      calendarId,
+      summary: `${booking.guestName} | Airbnb | ${booking.confirmationCode} (${booking.numberOfGuests} ${guestNoun})`,
+      checkIn: booking.checkIn,
+      checkoutExclusive: booking.checkoutExclusive,
+    });
+    eventId = created.id!;
+  } catch (err) {
+    return giveUp(`The trip is saved but the calendar could not be blocked. Please block it by hand. (${(err as Error).message})`);
+  }
+
+  // The first run stopped before its notification, so send it now.
+  let notificationNote = "not sent";
+  if (region) {
+    try {
+      const title = (property.fields[PROPERTIES_FIELDS.airbnbListingTitle] as string) || booking.airbnbRoomId;
+      const code = extractPropertyCode(property.fields[PROPERTIES_FIELDS.internalListingName]);
+      await sendBookingNotification(
+        region,
+        buildNotificationText(booking, title, code, { blocked: true, note: "" }, null, "calendar block added on a retry")
+      );
+      notificationNote = `sent to ${region} Telegram group`;
+    } catch (err) {
+      notificationNote = `failed: ${(err as Error).message}`;
+    }
+  }
+  return {
+    outcome: "processed",
+    reason: `Trip already existed; missing calendar block added; Telegram notification ${notificationNote}`,
+    detail: { tripRecordId: trip.id, eventId, calendarId },
+  };
 }
 
 /** Digit-suffix comparison key: tolerant of country-code / trunk-prefix differences across stored formats. */
@@ -281,6 +431,8 @@ export async function notifyUnparsedBookingEmail(subject: string, reason: string
 export async function processBooking(booking: ParsedBooking): Promise<ProcessResult> {
   const existingTrip = await findExistingTripByConfirmationCode(booking.confirmationCode);
   if (existingTrip) {
+    const repaired = await repairMissingCalendarBlock(booking, existingTrip);
+    if (repaired) return repaired;
     return {
       outcome: "processed",
       reason: "Booking already exists in Master Trips (confirmation-code dedup match)",
@@ -389,6 +541,9 @@ export async function processBooking(booking: ParsedBooking): Promise<ProcessRes
     }
   }
 
+  // Last, so a slow calendar read can never leave a booking half saved.
+  const unitAssignmentTest = await previewUnitAssignment(booking, property);
+
   return {
     outcome: "processed",
     reason: `Master Trips record created; ${calendarOutcome.note}; Telegram notification ${notificationNote}`,
@@ -400,6 +555,7 @@ export async function processBooking(booking: ParsedBooking): Promise<ProcessRes
       phoneLookupFailureReason: crmResolution.phoneLookupFailureReason,
       region,
       notificationNote,
+      ...(unitAssignmentTest ? { unitAssignmentTest } : {}),
     },
   };
 }
