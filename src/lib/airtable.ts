@@ -9,14 +9,18 @@ function apiKey(): string {
 }
 
 async function airtableFetch(path: string, init?: RequestInit): Promise<any> {
-  const res = await fetch(`${API_ROOT}${path}`, {
+  // Next.js would otherwise save GET responses and replay them on later runs.
+  // The Node type for fetch options has no "cache", hence the wider type.
+  const options: RequestInit & { cache: "no-store" } = {
     ...init,
+    cache: "no-store",
     headers: {
       Authorization: `Bearer ${apiKey()}`,
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
     },
-  });
+  };
+  const res = await fetch(`${API_ROOT}${path}`, options);
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`Airtable ${init?.method ?? "GET"} ${path} failed: ${res.status} ${body}`);

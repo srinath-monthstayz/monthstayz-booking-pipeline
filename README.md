@@ -265,9 +265,10 @@ Based on the 24 December 2026 build brief. Two switches, both must agree:
 
 In live mode, when several units are free within 24 hours, one is held. If a
 check-in topic is set for the region, the team is asked there which unit is
-clean, with a button per unit; otherwise the booking message asks. A reminder
-follows after 15 minutes and "cleaning not confirmed" after 30 (night questions
-wait for 8 AM Bangkok). Airbnb must be blocked by hand.
+clean, with a button per unit; otherwise the booking message asks. The same
+message is sent once more after 15 minutes (night questions wait for 8 AM
+Bangkok). After 30 the log says "Not confirmed" and nothing more is posted.
+Airbnb must be blocked by hand.
 
 Taps and replies reach the bot's webhook on the staff app, which forwards them
 to `POST /api/unit-answer` with `Authorization: Bearer $UNIT_ANSWER_SECRET`.

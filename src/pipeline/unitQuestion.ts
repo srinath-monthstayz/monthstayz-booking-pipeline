@@ -1,6 +1,6 @@
 /**
  * Asks the team which free unit is clean, applies their answer, and follows up
- * if nobody answers. The held unit stays blocked the whole time.
+ * once if nobody answers. The held unit stays blocked the whole time.
  */
 import { listRecords, updateRecord, escapeFormulaString, type AirtableRecord } from "../lib/airtable";
 import { TABLES, MASTER_TRIPS_FIELDS as T, PROPERTIES_FIELDS as P, ASSIGNMENT_LOG_FIELDS as L } from "../lib/schema";
@@ -44,21 +44,15 @@ async function post(region: Region, q: Pick<Question, "code" | "free">, lines: s
   await sendUnitCheck(region, [...lines, "", `Unit check ref: ${q.code}`].join("\n"), buttons);
 }
 
+/** The one message the team gets, both when first asked and as the reminder. */
+const question = (stay: { checkIn: string; checkOut: string }, held: string) =>
+  `⏰ Reminder: which villa is clean for ${span(stay)}? Holding <b>${held}</b>.`;
+
 export async function askTeam(
   region: Region,
-  input: { logId: string; code: string; checkIn: string; checkOut: string; held: string; free: string[]; leaving: string[] }
+  input: { logId: string; code: string; checkIn: string; checkOut: string; held: string; free: string[] }
 ): Promise<void> {
-  const today = bangkokDate(new Date());
-  await post(region, input, [
-    `🧹 <b>Which villa is clean and ready?</b>`,
-    "",
-    `📅 ${span(input)}${input.checkIn === today ? " (arrives today)" : ""}`,
-    `🏠 Free: ${input.free.join(", ")}`,
-    `⏳ Holding: <b>${input.held}</b>`,
-    ...input.leaving.map((unit) => `🚪 ${unit}: guest leaves that day`),
-    "",
-    "Tap a villa, or reply to this message with it.",
-  ]);
+  await post(region, input, [question(input, input.held)]);
   await updateRecord(TABLES.assignmentLog, input.logId, {
     [L.questionStatus]: "Waiting",
     [L.askedAt]: new Date().toISOString(),
@@ -159,7 +153,7 @@ export async function answerUnit(input: {
   return { toast: `Moved to ${picked}.` };
 }
 
-/** Run by the cron job: reminds after 15 minutes, gives up after 30. */
+/** Run by the cron job: reminds after 15 minutes, stops after 30 without another message. */
 export async function chaseQuestions(now = new Date()): Promise<string[]> {
   const rows = await listRecords(TABLES.assignmentLog, {
     filterByFormula: `OR({${L.questionStatus}} = "Waiting", {${L.questionStatus}} = "Reminded")`,
@@ -175,13 +169,9 @@ export async function chaseQuestions(now = new Date()): Promise<string[]> {
     const step = chaseStep(new Date(q.askedAt), now, q.checkIn, q.status === "Reminded");
     if (step === "wait") continue;
     if (step === "remind") {
-      await post(held.region, q, [`⏰ Reminder: which villa is clean for ${span(q)}? Holding <b>${held.code}</b>.`]);
+      await post(held.region, q, [question(q, held.code)]);
       await updateRecord(TABLES.assignmentLog, q.logId, { [L.questionStatus]: "Reminded" });
     } else {
-      await post(held.region, q, [
-        `⚠️ <b>Cleaning not confirmed</b> for ${held.code}, ${span(q)}.`,
-        `The booking stays on ${held.code}. Hari, please check. You can still tap a villa.`,
-      ]);
       await updateRecord(TABLES.assignmentLog, q.logId, { [L.questionStatus]: "Not confirmed" });
     }
     done.push(`${q.code}: ${step}`);

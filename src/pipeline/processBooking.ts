@@ -173,7 +173,6 @@ async function checkWithTeam(
       checkOut: request.checkOut,
       held: chosen,
       free: report.free,
-      leaving: report.guestLeavesToday,
     });
     return `🧹 Holding ${chosen}. Asked in the check-in topic which villa is clean.`;
   } catch (err) {
