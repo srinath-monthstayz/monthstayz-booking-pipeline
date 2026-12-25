@@ -7,7 +7,8 @@ import { TABLES, MASTER_TRIPS_FIELDS as T, PROPERTIES_FIELDS as P, ASSIGNMENT_LO
 import { findBookingEvents, insertAllDayEvent, deleteEvent } from "../lib/calendar";
 import { unitIsFree, activeUnit } from "../lib/unitAssignmentData";
 import { bangkokDate } from "../lib/unitAssignment";
-import { parseAnswer, chaseStep } from "../lib/unitAnswer";
+import { chaseStep } from "../lib/unitAnswer";
+import { unitLink } from "../lib/unitLink";
 import { sendUnitCheck, type Region } from "../lib/telegram";
 import { findTrips, unitsOf, escapeHtml, span } from "./processChange";
 
@@ -40,7 +41,8 @@ function toQuestion(r: AirtableRecord): Question {
 }
 
 async function post(region: Region, q: Pick<Question, "code" | "free">, lines: string[], withButtons = true) {
-  const buttons = withButtons ? q.free.map((unit) => ({ text: unit, data: `unit:${q.code}:${unit}` })) : [];
+  const key = process.env.UNIT_LINK_SECRET ?? "";
+  const buttons = withButtons ? q.free.map((unit) => ({ text: unit, url: unitLink(q.code, unit, key) })) : [];
   await sendUnitCheck(region, [...lines, "", `Unit check ref: ${q.code}`].join("\n"), buttons);
 }
 
@@ -59,21 +61,34 @@ export async function askTeam(
   });
 }
 
-/** `toast` is the short note Telegram shows to the person who tapped. */
-export async function answerUnit(input: {
-  code: string;
-  unit?: string;
-  text?: string;
-  by: string;
-}): Promise<{ toast: string }> {
-  const { code, by } = input;
+/** The booking's question and where it stands, or why it can no longer be answered. */
+async function findQuestion(code: string): Promise<Question | { closed: string }> {
   const rows = await listRecords(TABLES.assignmentLog, {
     filterByFormula: `AND({${L.confirmationCode}} = "${escapeFormulaString(code)}", {${L.questionStatus}} != "")`,
   });
   const q = rows.length ? toQuestion(rows[rows.length - 1]) : null;
-  if (!q) return { toast: "This question is no longer open." };
-  if (q.status === "Answered") return { toast: `Already answered by ${q.answeredBy}.` };
-  if (!OPEN.includes(q.status)) return { toast: "This question is no longer open." };
+  if (q?.status === "Answered") return { closed: `Already answered by ${q.answeredBy}.` };
+  return q && OPEN.includes(q.status) ? q : { closed: "This question is no longer open." };
+}
+
+const CHANGED = "This booking has changed. Please check it by hand.";
+
+/** What the page behind a button shows before anyone confirms. Changes nothing. */
+export async function openQuestion(
+  code: string
+): Promise<{ stay: { checkIn: string; checkOut: string }; held: string } | { closed: string }> {
+  const q = await findQuestion(code);
+  if ("closed" in q) return q;
+  const open = (await findTrips(code)).filter((t) => !OVER.includes(t.status));
+  const [held] = open.length === 1 ? await unitsOf(open[0]) : [];
+  return held ? { stay: open[0].stay, held: held.code } : { closed: CHANGED };
+}
+
+/** `toast` is the short note shown to the person who confirmed. */
+export async function answerUnit(input: { code: string; unit: string; by: string }): Promise<{ toast: string }> {
+  const { code, by } = input;
+  const q = await findQuestion(code);
+  if ("closed" in q) return { toast: q.closed };
 
   const setStatus = (status: string, extra: Record<string, unknown> = {}) =>
     updateRecord(TABLES.assignmentLog, q.logId, { [L.questionStatus]: status, ...extra });
@@ -83,14 +98,14 @@ export async function answerUnit(input: {
   const [current] = trip ? await unitsOf(trip) : [];
   if (!trip || !current || !current.region || !current.calendarId) {
     await setStatus("Closed");
-    return { toast: "This booking has changed. Please check it by hand." };
+    return { toast: CHANGED };
   }
   const region = current.region;
 
-  const picked = input.unit ?? parseAnswer(input.text ?? "", q.free);
-  if (!picked || !q.free.includes(picked)) {
-    await post(region, q, ["🤔 I couldn't tell which villa you mean. Please tap one:"]);
-    return { toast: "Please tap a villa." };
+  const picked = input.unit;
+  if (!q.free.includes(picked)) {
+    await post(region, q, [`⚠️ ${picked} isn't on the list any more. Please tap one:`]);
+    return { toast: `${picked} isn't available. Please tap another in Telegram.` };
   }
 
   const stay = trip.stay;

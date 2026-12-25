@@ -58,17 +58,17 @@ function unitCheckChat(region: Region): string {
 }
 
 export function unitCheckEnabled(region: Region): boolean {
-  return Boolean(unitCheckThread(region) && process.env.UNIT_ANSWER_SECRET);
+  return Boolean(unitCheckThread(region) && process.env.UNIT_LINK_SECRET);
 }
 
 export async function sendUnitCheck(
   region: Region,
   text: string,
-  buttons: { text: string; data: string }[] = []
+  buttons: { text: string; url: string }[] = []
 ): Promise<void> {
   const rows = [];
   for (let i = 0; i < buttons.length; i += 3) {
-    rows.push(buttons.slice(i, i + 3).map((b) => ({ text: b.text, callback_data: b.data })));
+    rows.push(buttons.slice(i, i + 3).map((b) => ({ text: b.text, url: b.url })));
   }
   const res = await fetch(`https://api.telegram.org/bot${requireEnv("TELEGRAM_BOT_TOKEN")}/sendMessage`, {
     method: "POST",
@@ -85,15 +85,4 @@ export async function sendUnitCheck(
     const body = await res.text().catch(() => "");
     throw new Error(`Telegram sendMessage failed: ${res.status} ${body}`);
   }
-}
-
-/** True for the chats unit checks are posted to; answers from anywhere else are ignored. */
-export function isTeamChat(chatId: string): boolean {
-  return (["Pattaya", "Phuket"] as Region[]).some((region) => {
-    try {
-      return unitCheckChat(region) === chatId;
-    } catch {
-      return false; // that region has no chat set up
-    }
-  });
 }

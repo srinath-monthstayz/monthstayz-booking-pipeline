@@ -270,8 +270,10 @@ message is sent once more after 15 minutes (night questions wait for 8 AM
 Bangkok). After 30 the log says "Not confirmed" and nothing more is posted.
 Airbnb must be blocked by hand.
 
-Taps and replies reach the bot's webhook on the staff app, which forwards them
-to `POST /api/unit-answer` with `Authorization: Bearer $UNIT_ANSWER_SECRET`.
+The buttons are web links, signed with `UNIT_LINK_SECRET` for one booking and
+unit. Each opens `/unit-check`, where the person enters a name and confirms.
+They are not Telegram callback buttons because this bot's webhook belongs to the
+customer app.
 
 Try any unit and dates (read-only):
 `GET /api/unit-assignment/preview?unit=SNT-A1&checkIn=2027-03-10&checkOut=2027-03-15`

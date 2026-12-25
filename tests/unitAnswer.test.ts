@@ -1,18 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseAnswer, chaseStep, clockStart } from "../src/lib/unitAnswer.ts";
-
-const free = ["SNT-A4", "SNT-A5", "SNT-A6"];
-
-test("a reply can name the unit in the usual ways", () => {
-  for (const text of ["SNT-A4", "snta4", "A4", "a4 is ready", "SNT A4 clean"]) assert.equal(parseAnswer(text, free), "SNT-A4", text);
-  assert.equal(parseAnswer("9 ready", ["BBT-09", "BBT-11"]), "BBT-09");
-  assert.equal(parseAnswer("48/4", ["MNO-48/4", "MNO-48/9"]), "MNO-48/4");
-});
-
-test("an unclear reply is not guessed", () => {
-  for (const text of ["yes", "A4 or A5", "not A4", "A4 is dirty", "A1", ""]) assert.equal(parseAnswer(text, free), null, text);
-});
+import { chaseStep, clockStart } from "../src/lib/unitAnswer.ts";
+import { unitLink, validLink } from "../src/lib/unitLink.ts";
 
 const at = (time: string) => new Date(`2027-03-10T${time}:00+07:00`);
 
@@ -29,4 +18,15 @@ test("night questions wait for 8 AM, unless the guest arrives sooner", () => {
   assert.equal(chaseStep(at("02:00"), at("07:00"), "2027-03-10", false), "wait");
   // Arrival is 3 PM, so there is never less than 3 hours to wait for.
   assert.equal(clockStart(at("23:00"), "2027-03-10"), at("23:00").getTime());
+});
+
+test("a button link only works for its own booking and unit", () => {
+  const url = new URL(unitLink("HMABC12345", "SNT-A2", "key"));
+  const sig = url.searchParams.get("sig")!;
+  assert.equal(url.pathname, "/unit-check");
+  assert.ok(validLink("HMABC12345", "SNT-A2", sig, "key"));
+  assert.ok(!validLink("HMABC12345", "SNT-A3", sig, "key"));
+  assert.ok(!validLink("HMABC12346", "SNT-A2", sig, "key"));
+  assert.ok(!validLink("HMABC12345", "SNT-A2", sig, "other key"));
+  assert.ok(!validLink("HMABC12345", "SNT-A2", "", "key"));
 });

@@ -2,19 +2,6 @@
  * The pure rules behind the "which villa is clean?" question. No imports.
  */
 
-/** The one free unit a typed reply names, or null if that isn't clear. */
-export function parseAnswer(text: string, free: string[]): string | null {
-  if (/\b(not|no|dirty|except|isn'?t)\b/i.test(text)) return null;
-  const plain = (s: string) => s.toUpperCase().replace(/[^A-Z0-9/]/g, "").replace(/^0+(?=\d)/, "");
-  const words = text.split(/[\s,;.!?]+/).map(plain).filter(Boolean);
-  // "SNT-A4" can be written as "SNT-A4", "SNTA4" or just "A4".
-  const named = free.filter((code) => {
-    const short = plain(code.slice(code.indexOf("-") + 1));
-    return words.includes(plain(code)) || words.includes(short);
-  });
-  return named.length === 1 ? named[0] : null;
-}
-
 export const REMIND_MINUTES = 15;
 export const GIVE_UP_MINUTES = 30;
 const HOUR = 3_600_000;
