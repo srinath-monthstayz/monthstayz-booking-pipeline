@@ -87,3 +87,50 @@ export async function getEventById(
   const { data } = await calendar.events.get({ calendarId, eventId });
   return data;
 }
+
+/** All entries named with this confirmation code (a code in the notes doesn't count). */
+export async function findBookingEvents(
+  calendarId: string,
+  confirmationCode: string
+): Promise<calendar_v3.Schema$Event[]> {
+  const calendar = getClient();
+  const { data } = await calendar.events.list({
+    calendarId,
+    q: confirmationCode,
+    showDeleted: false,
+    singleEvents: true,
+    maxResults: 100,
+  });
+  return (data.items ?? []).filter((e) => e.summary?.includes(confirmationCode));
+}
+
+export async function insertAllDayEvent(
+  calendarId: string,
+  summary: string,
+  checkIn: string,
+  checkOut: string
+): Promise<calendar_v3.Schema$Event> {
+  return createAllDayBookingEvent({
+    calendarId,
+    summary,
+    checkIn: new Date(`${checkIn}T00:00:00Z`),
+    checkoutExclusive: new Date(`${checkOut}T00:00:00Z`),
+  });
+}
+
+export async function setEventDates(calendarId: string, eventId: string, checkIn: string, checkOut: string): Promise<void> {
+  const calendar = getClient();
+  await calendar.events.patch({
+    calendarId,
+    eventId,
+    requestBody: {
+      start: { date: checkIn, timeZone: TIME_ZONE },
+      end: { date: checkOut, timeZone: TIME_ZONE },
+    },
+  });
+}
+
+export async function deleteEvent(calendarId: string, eventId: string): Promise<void> {
+  const calendar = getClient();
+  await calendar.events.delete({ calendarId, eventId });
+}

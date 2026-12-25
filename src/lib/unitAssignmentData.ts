@@ -12,9 +12,9 @@ import {
   UNIT_GROUPS_FIELDS,
   ASSIGNMENT_LOG_FIELDS,
 } from "./schema";
-import { assignUnit, bangkokDate, type Block, type Decision, type Unit } from "./unitAssignment";
+import { assignUnit, bangkokDate, overlaps, type Block, type Decision, type Unit } from "./unitAssignment";
 
-export type UnitGroup = { name: string; codes: string[]; mode: "Off" | "Test" };
+export type UnitGroup = { name: string; codes: string[]; mode: "Off" | "Test" | "Live" };
 
 /** How far past checkout to look for the next booking. */
 const LOOKAHEAD_DAYS = 365;
@@ -23,6 +23,8 @@ function selectName(value: unknown): string {
   if (value && typeof value === "object" && "name" in value) return String((value as { name: unknown }).name);
   return typeof value === "string" ? value : "";
 }
+
+const toMode = (name: string): UnitGroup["mode"] => (name === "Test" || name === "Live" ? name : "Off");
 
 /** The group listing this unit code, or null. Hari edits these in the "Unit Groups" table. */
 export async function findUnitGroup(code: string): Promise<UnitGroup | null> {
@@ -36,7 +38,7 @@ export async function findUnitGroup(code: string): Promise<UnitGroup | null> {
     return {
       name: String(record.fields[UNIT_GROUPS_FIELDS.group] ?? ""),
       codes,
-      mode: selectName(record.fields[UNIT_GROUPS_FIELDS.mode]) === "Test" ? "Test" : "Off",
+      mode: toMode(selectName(record.fields[UNIT_GROUPS_FIELDS.mode])),
     };
   }
   return null;
@@ -221,4 +223,28 @@ export function assignmentLogFields(confirmationCode: string, report: Assignment
     [F.guestLeavesToday]: report.guestLeavesToday.join(", "),
     [F.checkedAt]: report.evaluatedAt,
   };
+}
+
+/** The active property with this unit code, with everything a booking needs. */
+export async function activeUnit(code: string): Promise<AirtableRecord | null> {
+  const matches = await listRecords(TABLES.properties, {
+    filterByFormula:
+      `AND({${PROPERTIES_FIELDS.status}} = "${PROPERTIES_CHOICES.status.active.name}", ` +
+      `{${PROPERTIES_FIELDS.code}} = "${escapeFormulaString(code)}")`,
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/** Free on the calendar and no confirmed trip, ignoring this booking itself. */
+export async function unitIsFree(
+  propertyId: string,
+  calendarId: string,
+  checkIn: string,
+  checkOut: string,
+  confirmationCode: string
+): Promise<boolean> {
+  const taken = (b: Block) => overlaps(b, checkIn, checkOut);
+  if ((await calendarBlocks(calendarId, checkIn, checkOut, confirmationCode)).some(taken)) return false;
+  const trips = await confirmedTrips(checkIn, checkOut, confirmationCode);
+  return !(trips.get(propertyId) ?? []).some(taken);
 }

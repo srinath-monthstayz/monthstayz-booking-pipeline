@@ -253,28 +253,38 @@ curl -H "Authorization: Bearer $CRON_SECRET" https://<your-deployment>/api/cron/
 The JSON response includes a per-email breakdown (`processed` / `skipped` /
 `errored` with reasons) — check that before checking Vercel's log stream.
 
-## Automatic unit assignment (test mode only)
+## Automatic unit assignment
 
-Based on the 24 December 2026 build brief. When an Airbnb booking is for a
-unit that has others of the same type, this works out which one it would
-pick. It **changes nothing**: the trip and calendar block are still made on
-the booked unit, as before.
+Based on the 24 December 2026 build brief. Two switches, both must agree:
 
-- **Off switch:** env var `UNIT_ASSIGNMENT`. Empty = off. `test` = on.
-- **Groups:** Airtable table "Unit Groups" (Units as comma-separated codes,
-  Mode = Off or Test per group).
-- **Try any unit and dates** (read-only):
-  `GET /api/unit-assignment/preview?unit=SNT-A1&checkIn=2027-03-10&checkOut=2027-03-15`
-  with `Authorization: Bearer $CRON_SECRET`. Add `&now=2027-03-10T10:00:00%2B07:00`
-  to try the last-minute route.
-- **Results** of real bookings appear in the run summary and Vercel logs as
-  `unitAssignmentTest` (unit codes only, no calendar titles), and each one is
-  saved to the Airtable table "Assignment Log". Fill in "Team used" there to
-  compare. The preview address writes nothing.
-- Logic: `src/lib/unitAssignment.ts`, tests: `npm test`.
+| `UNIT_ASSIGNMENT` | Group "Mode" in "Unit Groups" | What happens |
+|---|---|---|
+| empty | any | Off |
+| `test` or `live` | Test | The choice is recorded in "Assignment Log"; nothing changes |
+| `live` | Live | The trip and calendar block go on the chosen unit |
 
-Not built yet: blocking the chosen unit, the Telegram "which unit is clean?"
-question, date changes, cancellations.
+In live mode, when several units are free within 24 hours, one is held and the
+team is asked in the booking message to confirm it is clean. The Telegram
+question with buttons is not built. Airbnb must be blocked by hand.
+
+Try any unit and dates (read-only):
+`GET /api/unit-assignment/preview?unit=SNT-A1&checkIn=2027-03-10&checkOut=2027-03-15`
+with `Authorization: Bearer $CRON_SECRET`.
+
+## Cancellations and date changes
+
+On when `BOOKING_CHANGES=on`.
+
+- **Cancellation:** removes the calendar entries named with the code, marks the
+  trip "Trip cancelled", tells the team. Stays that may have started are left
+  for the team.
+- **Date change:** pairs "wants to change their reservation" (dates) with
+  "Reservation updated" (code). Updates the trip and calendar if the unit is
+  free; in live groups it can move a guest who hasn't arrived.
+- Anything unclear is left untouched and sent to the team.
+- Not handled: cancellations you make as host, changes you request, and prices.
+
+Logic: `src/lib/unitAssignment.ts`, `src/lib/parseChange.ts`. Tests: `npm test`.
 
 Separately, and always on:
 

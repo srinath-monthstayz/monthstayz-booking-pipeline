@@ -20,6 +20,10 @@ import {
   findUnitGroup,
   summariseAssignment,
   assignmentLogFields,
+  activeUnit,
+  unitIsFree,
+  type AssignmentReport,
+  type UnitGroup,
 } from "../lib/unitAssignmentData";
 import { normalizePhone } from "../lib/phone";
 import type { ParsedBooking } from "../lib/parseBooking";
@@ -97,43 +101,133 @@ async function resolveProperty(
  */
 const UNIT_ASSIGNMENT_TIME_LIMIT_MS = 8_000;
 
-async function previewUnitAssignment(booking: ParsedBooking, property: AirtableRecord) {
-  if (process.env.UNIT_ASSIGNMENT !== "test") return null;
+async function withTimeLimit<V>(work: () => Promise<V>): Promise<V> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeLimit = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("took too long")), UNIT_ASSIGNMENT_TIME_LIMIT_MS);
   });
+  try {
+    return await Promise.race([work(), timeLimit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function saveAssignmentLog(booking: ParsedBooking, report: AssignmentReport): Promise<void> {
+  try {
+    await createRecord(TABLES.assignmentLog, assignmentLogFields(booking.confirmationCode, report));
+  } catch (err) {
+    console.error(`unit assignment log not saved for ${booking.confirmationCode}: ${(err as Error).message}`);
+  }
+}
+
+function assignmentRequest(booking: ParsedBooking, bookedCode: string) {
+  return {
+    bookedCode,
+    checkIn: toAirtableDateString(booking.checkIn),
+    checkOut: toAirtableDateString(booking.checkoutExclusive),
+    confirmationCode: booking.confirmationCode,
+  };
+}
+
+type LivePlan = {
+  /** The unit that gets the trip. */
+  property: AirtableRecord;
+  /** False when no unit is free: nothing goes on a calendar. */
+  block: boolean;
+  tripNote: string;
+  messages: string[];
+};
+
+/**
+ * Live mode: picks the unit before anything is written. Runs only when
+ * UNIT_ASSIGNMENT=live and the unit's group is "Live"; otherwise returns null
+ * and the booking stays on the booked unit. If the check itself fails, the
+ * booked unit is kept and the team is told.
+ */
+async function planLiveAssignment(booking: ParsedBooking, booked: AirtableRecord): Promise<LivePlan | null> {
+  if (process.env.UNIT_ASSIGNMENT !== "live") return null;
+  const bookedCode = booked.fields[PROPERTIES_FIELDS.code] as string | undefined;
+  if (!bookedCode) return null;
+
+  const keep = (message: string): LivePlan => ({ property: booked, block: true, tripNote: "", messages: [message] });
+  let group: UnitGroup | null = null;
+  try {
+    return await withTimeLimit(async () => {
+      group = await findUnitGroup(bookedCode);
+      if (group?.mode !== "Live") return null;
+
+      const report = await evaluateAssignment(assignmentRequest(booking, bookedCode), group);
+      console.log(JSON.stringify({ unitAssignment: { confirmationCode: booking.confirmationCode, ...summariseAssignment(report) } }));
+      await saveAssignmentLog(booking, report);
+
+      if (report.action === "no-unit" || !report.chosen) {
+        const unread = report.unavailable.filter((u) => u.why === "calendar could not be read").map((u) => u.code);
+        // Not knowing is not the same as taken.
+        if (unread.includes(bookedCode)) {
+          return keep(`⚠️ The calendar for ${bookedCode} could not be read, so it was kept. Please check it is free.`);
+        }
+        return {
+          property: booked,
+          block: false,
+          tripNote: " — NEEDS A UNIT",
+          messages: [
+            `🚨 <b>No unit of this type is free.</b> Nothing was blocked. Hari, please assign one.`,
+            ...(unread.length ? [`⚠️ Could not check: ${unread.join(", ")}`] : []),
+          ],
+        };
+      }
+
+      const chosen = report.chosen;
+      const property = chosen === bookedCode ? booked : await activeUnit(chosen);
+      if (!property) return keep(`⚠️ ${chosen} could not be loaded, so ${bookedCode} was kept. Please check it is free.`);
+
+      const messages: string[] = [];
+      if (report.action === "ask-team") {
+        messages.push(`🧹 <b>Cleaning not confirmed.</b> Free: ${report.free.join(", ")}. Holding ${chosen}: please confirm it is clean.`);
+      }
+      if (report.action === "only-one-free") messages.push(`🧹 ${chosen} is the only free unit. It must be ready by 3 PM.`);
+      if (report.guestLeavesToday.includes(chosen)) messages.push(`🚪 A guest leaves ${chosen} on the arrival day.`);
+      if (chosen === bookedCode) return { property, block: true, tripNote: "", messages };
+
+      const first = booking.guestName.split(" ")[0];
+      messages.push(
+        `🔀 <b>Moved from ${bookedCode} to ${chosen}</b>`,
+        `👉 Block ${chosen} on Airbnb now: calendars take up to 3 hours.`,
+        `✉️ For the guest, send it yourself: "Hi ${first}, your stay from ${formatDateLong(booking.checkIn)} to ` +
+          `${formatDateLong(booking.checkoutExclusive)} will be in unit ${chosen}, the same type as the one you booked."`
+      );
+      return { property, block: true, tripNote: ` — assigned ${chosen} (booked ${bookedCode})`, messages };
+    });
+  } catch (err) {
+    console.error(`unit assignment failed for ${booking.confirmationCode}: ${(err as Error).message}`);
+    // Say nothing for groups that aren't live.
+    return (group as UnitGroup | null)?.mode === "Live"
+      ? keep(`⚠️ Could not check the other units, so ${bookedCode} was kept. Please check it is free.`)
+      : null;
+  }
+}
+
+/** Records what would be chosen; changes nothing. */
+async function previewUnitAssignment(booking: ParsedBooking, property: AirtableRecord) {
+  if (process.env.UNIT_ASSIGNMENT !== "test" && process.env.UNIT_ASSIGNMENT !== "live") return null;
   const work = async () => {
     const bookedCode = property.fields[PROPERTIES_FIELDS.code] as string | undefined;
     if (!bookedCode) return null;
     const group = await findUnitGroup(bookedCode);
     if (group?.mode !== "Test") return null;
 
-    const report = await evaluateAssignment(
-      {
-        bookedCode,
-        checkIn: toAirtableDateString(booking.checkIn),
-        checkOut: toAirtableDateString(booking.checkoutExclusive),
-        confirmationCode: booking.confirmationCode,
-      },
-      group
-    );
+    const report = await evaluateAssignment(assignmentRequest(booking, bookedCode), group);
     const summary = summariseAssignment(report);
     console.log(JSON.stringify({ unitAssignmentTest: { confirmationCode: booking.confirmationCode, ...summary } }));
-    try {
-      await createRecord(TABLES.assignmentLog, assignmentLogFields(booking.confirmationCode, report));
-    } catch (err) {
-      console.error(`unit assignment log not saved for ${booking.confirmationCode}: ${(err as Error).message}`);
-    }
+    await saveAssignmentLog(booking, report);
     return summary;
   };
   try {
-    return await Promise.race([work(), timeLimit]);
+    return await withTimeLimit(work);
   } catch (err) {
     console.error(`unit assignment test failed for ${booking.confirmationCode}: ${(err as Error).message}`);
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -149,6 +243,9 @@ async function repairMissingCalendarBlock(
   const status = trip.fields[MASTER_TRIPS_FIELDS.inquiryStatus] as { name?: string } | string | undefined;
   const statusName = typeof status === "string" ? status : status?.name;
   if (statusName !== "Paid and confirmed" && statusName !== "Checked-In") return null;
+  const comments = String(trip.fields[MASTER_TRIPS_FIELDS.comments] ?? "");
+  if (comments.includes("NEEDS A UNIT")) return null;
+  const moved = comments.match(/assigned (\S+) \(booked (\S+?)\)/);
 
   const checkIn = toAirtableDateString(booking.checkIn);
   const checkOut = toAirtableDateString(booking.checkoutExclusive);
@@ -195,7 +292,15 @@ async function repairMissingCalendarBlock(
       const code = extractPropertyCode(property.fields[PROPERTIES_FIELDS.internalListingName]);
       await sendBookingNotification(
         region,
-        buildNotificationText(booking, title, code, { blocked: true, note: "" }, null, "calendar block added on a retry")
+        buildNotificationText(
+          booking,
+          title,
+          code,
+          { blocked: true, note: "" },
+          null,
+          "calendar block added on a retry",
+          moved ? [`🔀 <b>Moved from ${moved[2]} to ${moved[1]}</b>`, `👉 Block ${moved[1]} on Airbnb now.`] : []
+        )
       );
       notificationNote = `sent to ${region} Telegram group`;
     } catch (err) {
@@ -445,11 +550,11 @@ export async function processBooking(booking: ParsedBooking): Promise<ProcessRes
     await notifySkippedBooking(booking, propertyResult.reason, null);
     return { outcome: "skipped", reason: propertyResult.reason, retryable: true };
   }
-  const property = propertyResult.property;
+  const bookedProperty = propertyResult.property;
 
   const crmResolution = await resolveCrmContact(booking);
   if (!crmResolution.ok) {
-    const region = extractCityRegion(property.fields[PROPERTIES_FIELDS.city]);
+    const region = extractCityRegion(bookedProperty.fields[PROPERTIES_FIELDS.city]);
     await notifySkippedBooking(booking, crmResolution.reason, region);
     return { outcome: "skipped", reason: crmResolution.reason, retryable: true };
   }
@@ -458,10 +563,15 @@ export async function processBooking(booking: ParsedBooking): Promise<ProcessRes
     ? MASTER_TRIPS_CHOICES.inquiryType.repeat.name
     : MASTER_TRIPS_CHOICES.inquiryType.fresh.name;
 
-  const listingTitle = (property.fields[PROPERTIES_FIELDS.airbnbListingTitle] as string) || booking.airbnbRoomId;
+  const plan = await planLiveAssignment(booking, bookedProperty);
+  const property = plan?.property ?? bookedProperty;
+
+  // The title of the listing the guest booked, even if they are given another unit.
+  const listingTitle = (bookedProperty.fields[PROPERTIES_FIELDS.airbnbListingTitle] as string) || booking.airbnbRoomId;
   const comments =
     `Airbnb booking ${booking.confirmationCode} — ${booking.guestName} — ${listingTitle} — ` +
-    `${toAirtableDateString(booking.checkIn)} to ${toAirtableDateString(booking.checkoutExclusive)}`;
+    `${toAirtableDateString(booking.checkIn)} to ${toAirtableDateString(booking.checkoutExclusive)}` +
+    (plan?.tripNote ?? "");
 
   const tripFields: Record<string, unknown> = {
     [MASTER_TRIPS_FIELDS.property]: [property.id],
@@ -492,7 +602,24 @@ export async function processBooking(booking: ParsedBooking): Promise<ProcessRes
   const calendarId = property.fields[PROPERTIES_FIELDS.googleCalendarId] as string | undefined;
   let calendarOutcome: { blocked: boolean; eventId?: string; note: string };
 
-  if (!calendarId) {
+  const stillFree =
+    !plan?.block ||
+    !calendarId ||
+    property.id === bookedProperty.id ||
+    (await unitIsFree(
+      property.id,
+      calendarId,
+      toAirtableDateString(booking.checkIn),
+      toAirtableDateString(booking.checkoutExclusive),
+      booking.confirmationCode
+    ));
+
+  if (plan && !plan.block) {
+    calendarOutcome = { blocked: false, note: "calendar not blocked — no unit is free" };
+  } else if (!stillFree) {
+    calendarOutcome = { blocked: false, note: "calendar not blocked — the chosen unit was just taken" };
+    plan!.messages.push("🚨 The chosen unit was taken a moment ago. Nothing was blocked. Please assign one by hand.");
+  } else if (!calendarId) {
     calendarOutcome = { blocked: false, note: "calendar block skipped — property has no Google Calendar ID on file" };
   } else {
     const existingEvent = await findExistingBookingEvent(calendarId, booking.confirmationCode);
@@ -531,7 +658,8 @@ export async function processBooking(booking: ParsedBooking): Promise<ProcessRes
           propertyCode,
           calendarOutcome,
           crmResolution.phone,
-          crmResolution.phoneLookupFailureReason
+          crmResolution.phoneLookupFailureReason,
+          plan?.messages
         )
       );
       notificationNote = `sent to ${region} Telegram group`;
@@ -542,7 +670,7 @@ export async function processBooking(booking: ParsedBooking): Promise<ProcessRes
   }
 
   // Last, so a slow calendar read can never leave a booking half saved.
-  const unitAssignmentTest = await previewUnitAssignment(booking, property);
+  const unitAssignmentTest = plan ? null : await previewUnitAssignment(booking, bookedProperty);
 
   return {
     outcome: "processed",
@@ -566,7 +694,8 @@ function buildNotificationText(
   propertyCode: string | null,
   calendarOutcome: { blocked: boolean; note: string },
   phone: string | null,
-  phoneLookupFailureReason: string | null
+  phoneLookupFailureReason: string | null,
+  assignmentMessages: string[] = []
 ): string {
   const guestNoun = booking.numberOfGuests === 1 ? "guest" : "guests";
   const nights = nightsBetween(booking.checkIn, booking.checkoutExclusive);
@@ -588,7 +717,8 @@ function buildNotificationText(
     `🔖 ${booking.confirmationCode}`,
     "",
     "✅ Trip created",
-    calendarOutcome.blocked ? "✅ Calendar blocked" : "⚠️ Calendar NOT blocked (no Google Calendar ID on file)",
+    calendarOutcome.blocked ? "✅ Calendar blocked" : "⚠️ Calendar NOT blocked",
+    ...assignmentMessages,
     phoneLine,
     "👥 Create group with guest",
   ].join("\n");

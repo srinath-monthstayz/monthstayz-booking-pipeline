@@ -62,7 +62,7 @@ export function hoursUntilCheckIn(checkIn: string, now: Date): number {
   return (Date.parse(`${checkIn}T15:00:00+07:00`) - now.getTime()) / 3_600_000;
 }
 
-function overlaps(block: Block, checkIn: string, checkOut: string): boolean {
+export function overlaps(block: Block, checkIn: string, checkOut: string): boolean {
   return dayNumber(block.start) < dayNumber(checkOut) && dayNumber(checkIn) < dayNumber(block.end);
 }
 

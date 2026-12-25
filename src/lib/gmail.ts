@@ -157,3 +157,32 @@ export async function markBookingEmailNeedsAttention(messageId: string): Promise
     requestBody: { addLabelIds: [labelId] },
   });
 }
+
+/** Unprocessed cancellation and "reservation updated" emails, oldest first. */
+export async function listNewChangeEmailIds(maxResults = 5): Promise<string[]> {
+  const gmail = getClient();
+  const lookbackDays = Number(process.env.GMAIL_LOOKBACK_DAYS ?? "3");
+  const subjects = ["Canceled: Reservation", "has been canceled", "Reservation updated", "reservation change was accepted"]
+    .map((s) => `subject:"${s}"`)
+    .join(" ");
+  const exclusions = [processedLabelName(), needsAttentionLabelName()]
+    .map((name) => `-label:${name.replace(/\s+/g, "-")}`)
+    .join(" ");
+  const { data } = await gmail.users.messages.list({
+    userId: "me",
+    q: `from:automated@airbnb.com {${subjects}} newer_than:${lookbackDays}d ${exclusions}`,
+    maxResults,
+  });
+  return (data.messages ?? []).map((m) => m.id!).filter(Boolean).reverse();
+}
+
+/** Recent "wants to change their reservation" emails, which carry the new dates. */
+export async function listChangeRequestEmails(): Promise<ParsedEmail[]> {
+  const gmail = getClient();
+  const { data } = await gmail.users.messages.list({
+    userId: "me",
+    q: 'from:automated@airbnb.com subject:"wants to change their reservation" newer_than:7d',
+    maxResults: 30,
+  });
+  return Promise.all((data.messages ?? []).map((m) => getBookingEmail(m.id!)));
+}
